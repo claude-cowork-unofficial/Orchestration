@@ -4,7 +4,7 @@ Orchestrion is a Windows app that plays endless classical music in the backgroun
 
 ## Download and install
 
-**Windows 10 / 11:** download `Orchestrion.exe` from the [latest release](https://github.com/wvfouram/Orchestration/releases/latest) and run it. It is not signed, so if Windows SmartScreen appears, click "More info", then "Run anyway".
+**Windows 10 / 11:** download [Orchestrion.exe](https://media.githubusercontent.com/media/wvfouram/Orchestration/main/downloads/Orchestrion.exe) and run it. It is not signed, so if Windows SmartScreen appears, click "More info", then "Run anyway".
 
 **Linux (Debian 12+, Ubuntu 22.04+, amd64):** paste this into a terminal:
 
@@ -12,7 +12,7 @@ Orchestrion is a Windows app that plays endless classical music in the backgroun
 curl -fsSL https://raw.githubusercontent.com/wvfouram/Orchestration/main/install-linux.sh | sh
 ```
 
-**macOS 11+:** download `Orchestrion-macOS-AppleSilicon.zip` (M1 and newer) or `Orchestrion-macOS-Intel.zip` from the [latest release](https://github.com/wvfouram/Orchestration/releases/latest), unzip it, and drag Orchestrion to Applications. It is not notarized by Apple, so run this once in Terminal before opening it:
+**macOS 11+:** download [Orchestrion-macOS-AppleSilicon.zip](https://media.githubusercontent.com/media/wvfouram/Orchestration/main/downloads/Orchestrion-macOS-AppleSilicon.zip) (M1 and newer) or [Orchestrion-macOS-Intel.zip](https://media.githubusercontent.com/media/wvfouram/Orchestration/main/downloads/Orchestrion-macOS-Intel.zip), unzip it, and drag Orchestrion to Applications. It is not notarized by Apple, so run this once in Terminal before opening it:
 
 ```
 xattr -cr /Applications/Orchestrion.app
