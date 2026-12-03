@@ -1,0 +1,6 @@
+bin/
+obj/
+out/
+pub*/
+tools/Orchestrion.bank
+*.sf2
