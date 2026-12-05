@@ -27,6 +27,10 @@ namespace Orchestrion.Music
         public int NoteCount;
         public double GainDb;       // loudness trim for this piece
         public double Humanize = 1; // human feel amount
+        public double MusicEnd;     // seconds: when the final chord has sounded (the rest is its hold and the tail)
+        public int KeyTonic = -1;
+        public bool KeyMinor;
+        public int Style = -1;
     }
 
     public static class Performer
@@ -42,7 +46,8 @@ namespace Orchestrion.Music
             var hum = sc.Humanize;
             // slow, irregular tempo breathing, like a conductor who is never a metronome
             var ph1 = rng.Next() * 6.28; var ph2 = rng.Next() * 6.28; var ph3 = rng.Next() * 6.28;
-            Func<double, double> wander = b => hum * (0.012 * Math.Sin(b / 7.3 * 6.283 + ph1) + 0.008 * Math.Sin(b / 3.1 * 6.283 + ph2) + 0.006 * Math.Sin(b / 17.0 * 6.283 + ph3));
+            var wanderAmt = sc.Jazz ? 0.25 : 1.0; // a jazz rhythm section keeps steady time
+            Func<double, double> wander = b => wanderAmt * hum * (0.012 * Math.Sin(b / 7.3 * 6.283 + ph1) + 0.008 * Math.Sin(b / 3.1 * 6.283 + ph2) + 0.006 * Math.Sin(b / 17.0 * 6.283 + ph3));
             // ---- tempo map: integrate seconds per beat
             const double step = 1.0 / 48.0;
             var n = (int)Math.Ceiling((sc.TotalBeats + 16) / step) + 2;
@@ -53,8 +58,16 @@ namespace Orchestrion.Music
                 var f = Math.Max(0.3, sc.TempoFactorAt(b) * (1 + wander(b)));
                 secAt[i] = secAt[i - 1] + step * 60.0 / (sc.Tempo * f);
             }
+            var swing = sc.SwingRatio > 0.5 ? Math.Min(0.75, sc.SwingRatio) : 0.0;
             double Sec(double beat)
             {
+                if (swing > 0)
+                {
+                    // swung eighths: the off-beat eighth is delayed (long-short)
+                    var whole = Math.Floor(beat + 1e-9);
+                    var sf = beat - whole;
+                    beat = whole + (sf < 0.5 ? sf * 2 * swing : swing + (sf - 0.5) * 2 * (1 - swing));
+                }
                 if (sc.Lilt && sc.BeatsPerBar == 3)
                 {
                     var bar = Math.Floor(beat / 3 + 1e-9);
@@ -76,13 +89,16 @@ namespace Orchestrion.Music
 
             // ---- channel assignment (largest parts first so nothing important is dropped)
             var parts = sc.Parts.Where(p => p.Notes.Count > 0).OrderByDescending(p => p.Solo ? 1 : 0).ThenByDescending(p => p.Notes.Count).ToList();
+            var kit = parts.FirstOrDefault(p => p.Info.DrumKit);
+            parts = parts.Where(p => !p.Info.DrumKit).ToList();
             if (parts.Count > Channels.Length) parts = parts.Take(Channels.Length).ToList();
+            if (kit != null) parts.Add(kit);
 
             const double lead = 0.25; // seconds of silence before the first note
             for (var pi = 0; pi < parts.Count; pi++)
             {
                 var part = parts[pi];
-                var ch = Channels[pi];
+                var ch = part.Info.DrumKit ? 9 : Channels[pi];
                 var info = part.Info;
                 var curTech = (Tech)(-1);
                 void SetTech(double t, Tech tech)
@@ -105,9 +121,14 @@ namespace Orchestrion.Music
                 ev.Add(new MidiEv(0, ch, 0xB0, 11, 127, 0));
                 ev.Add(new MidiEv(0, ch, 0xB0, 64, 0, 0));
                 // each section/player is a few cents off perfect pitch, as in a real orchestra (bend range: 2 semitones)
-                var cents = (info.Kind == InstKind.Sustained || info.Id == Inst.Guitar) ? rng.Gauss(3.5 * hum) : 0;
+                var cents = (info.Kind == InstKind.Sustained || info.Id == Inst.Guitar || info.Id == Inst.JazzGuitar || info.Id == Inst.UpBass) ? rng.Gauss(3.5 * hum) : 0;
                 var bend = Math.Max(0, Math.Min(16383, 8192 + (int)Math.Round(cents * 40.96)));
                 ev.Add(new MidiEv(0, ch, 0xE0, bend & 0x7F, bend >> 7, 0));
+                void Bend(double t, double c)
+                {
+                    var bv = Math.Max(0, Math.Min(16383, 8192 + (int)Math.Round((cents + c) * 40.96)));
+                    ev.Add(new MidiEv(Math.Max(0, t), ch, 0xE0, bv & 0x7F, bv >> 7, 0));
+                }
                 var firstTech = part.Notes.OrderBy(x => x.Start).First().Tech;
                 SetTech(0, firstTech);
 
@@ -142,9 +163,15 @@ namespace Orchestrion.Music
 
                 // ---- notes
                 var notes = part.Notes.OrderBy(x => x.Start).ThenBy(x => x.Pitch).ToList();
-                var sectionPart = info.Id >= Inst.Violins1 || info.Id == Inst.Choir || info.Id == Inst.Horn || info.Id == Inst.Trombone;
+                var sectionPart = (info.Id >= Inst.Violins1 && info.Id <= Inst.Basses) || info.Id == Inst.Choir || info.Id == Inst.Horn || info.Id == Inst.Trombone;
                 var ensembleSigma = hum * (info.Kind == InstKind.Keyboard ? 0.007 : (sectionPart ? 0.013 : 0.010));
                 var partOffset = info.Kind == InstKind.Keyboard ? 0 : hum * (rng.Gauss(0.006) + (info.Id == Inst.Basses || info.Id == Inst.Tuba || info.Id == Inst.Celli ? 0.008 : 0));
+                if (sc.Jazz)
+                {
+                    // the bass and the ride sit on top of the beat; horns lay back a little behind it
+                    ensembleSigma = hum * (info.DrumKit ? 0.004 : info.Id == Inst.UpBass ? 0.005 : 0.008);
+                    partOffset = hum * (info.DrumKit ? 0 : info.Id == Inst.UpBass ? -0.004 : info.Kind == InstKind.Sustained ? 0.012 + rng.Gauss(0.003) : 0.004);
+                }
                 double drift = 0; // slowly wandering push / lag of this player
                 double lastOn = -1;
                 var timed = new List<(double on, double off, int pitch, int vel, Tech tech)>();
@@ -169,10 +196,10 @@ namespace Orchestrion.Music
                         drift = 0.88 * drift + rng.Gauss(0.006 * hum);
                         lastOn = x.Start;
                     }
-                    on += rng.Gauss(ensembleSigma) + partOffset + drift;
+                    on += rng.Gauss(ensembleSigma) + partOffset + (sc.Jazz ? drift * 0.4 : drift);
                     // a breath before each new phrase
                     var barPos = x.Start / sc.BeatsPerBar;
-                    if (Math.Abs(barPos - Math.Round(barPos)) < 1e-6 && ((int)Math.Round(barPos)) % 4 == 0 && x.Start > 0) on += 0.018 * hum * (0.5 + rng.Next());
+                    if (!sc.Jazz && Math.Abs(barPos - Math.Round(barPos)) < 1e-6 && ((int)Math.Round(barPos)) % 4 == 0 && x.Start > 0) on += 0.018 * hum * (0.5 + rng.Next());
                     if (x.Melody && info.Kind == InstKind.Keyboard) on -= 0.012;
                     if (rollOffsets.TryGetValue(x, out var ro)) on += ro;
                     // articulation
@@ -188,8 +215,8 @@ namespace Orchestrion.Music
                         else if (connected && next!.Pitch == x.Pitch) len -= 0.06;
                         else if (!isFinal) len *= 0.94;
                     }
-                    else if (info.Kind == InstKind.Plucked) len = Math.Max(len, 0.6);
-                    else if (info.Kind == InstKind.Percussion) len = Math.Max(len, 0.8);
+                    else if (info.Kind == InstKind.Plucked && !sc.Jazz) len = Math.Max(len, 0.6);
+                    else if (info.Kind == InstKind.Percussion) len = Math.Max(len, info.DrumKit ? 0.4 : sc.Jazz ? 0.25 : 0.8);
                     if (!isFinal && x.Tech != Tech.Pizz) len *= 1 + rng.Gauss(0.06 * hum);
                     len = Math.Max(0.05, len);
                     // dynamics
@@ -202,6 +229,28 @@ namespace Orchestrion.Music
                     if (sustained) vel = (int)Math.Round(127 * (0.34 + 0.6 * lvl));
                     else vel = (int)Math.Round(127 * (0.16 + 0.8 * lvl));
                     vel = Math.Max(12, Math.Min(127, vel));
+                    if (x.Vel > 0)
+                    {
+                        // exact velocity from the part, shaded a little by the section's dynamic and by the player
+                        var shade = (dyn - 0.6) * 28 + rng.Gauss(3.0 + 3.0 * hum);
+                        vel = (int)Math.Round(Math.Max(8, Math.Min(127, x.Vel + shade)));
+                    }
+                    if (x.Scoop && len > 0.18)
+                    {
+                        // bend up into the note from about a quarter tone below
+                        var depth = -(30 + 40 * rng.Next());
+                        Bend(on - 0.002, depth);
+                        Bend(on + 0.03, depth * 0.45);
+                        Bend(on + 0.06, depth * 0.12);
+                        Bend(on + 0.09, 0);
+                    }
+                    if (x.Fall && len > 0.2)
+                    {
+                        // fall off the end of the note
+                        var t0 = on + len * 0.55;
+                        for (var k = 1; k <= 6; k++) Bend(t0 + (on + len - t0) * k / 6.0, -200.0 * k * k / 36.0);
+                        Bend(on + len + 0.02, 0);
+                    }
 
                     if (x.Roll)
                     {
@@ -275,6 +324,8 @@ namespace Orchestrion.Music
             var ordered = ev.Select((e, i) => (e, i)).OrderBy(x => x.e.Time).ThenBy(x => x.e.Order).ThenBy(x => x.i).Select(x => x.e).ToList();
             perf.Events = FixTechOrder(ordered);
             perf.Length = lead + endSec + sc.FinalFermata + 5.0;
+            perf.MusicEnd = lead + endSec;
+            perf.KeyTonic = sc.Key.Tonic; perf.KeyMinor = sc.Key.Minor;
             return perf;
         }
 

@@ -45,9 +45,11 @@ namespace Orchestrion.Music
         public bool TuttiIntro;               // dramatic tutti chords in the introduction
         public double TrimFull, TrimChamber;
         public bool HighEnergy;
+        public JazzKind Jazz = JazzKind.None; // composed by the jazz composer
         public bool Steady;                   // even, unobtrusive dynamics for focus (no climaxes)               // louder sections and sudden tutti stabs  // loudness trims (dB) measured from renders
 
         public static readonly List<StyleDef> All = Build();
+        public bool IsJazz => Jazz != JazzKind.None;
 
         private static HarmonyStyle H(HarmFlavor f, double sec = 0.15, double dim7 = 0, double borrowed = 0, double nea = 0, double aug6 = 0, double sev = 0.3, double inv = 0.4, double ninth = 0)
             => new HarmonyStyle { Flavor = f, SecDom = sec, Dim7 = dim7, Borrowed = borrowed, Neapolitan = nea, AugSixth = aug6, Sevenths = sev, Inversions = inv, Ninths = ninth };
@@ -361,9 +363,24 @@ namespace Orchestrion.Music
                 Chamber = Ens.SoloPiano, Orchestral = Ens.FullOrchestra, Feature = Inst.Piano, Rubato = 0.06, Wet = 0.3, Reverb = "chamber",
                 TargetSeconds = 300, Gentle = true, Steady = true, Timpani = false, StepPref = 1.5, Legato = true,
             });
+            // ---- jazz
+            StyleDef J(string name, string blurb, JazzKind k, double lo, double hi, double minor, string rev, double wet, string meter = "4/4")
+                => new StyleDef { Name = name, Blurb = blurb, Jazz = k, TempoLo = lo, TempoHi = hi, MinorProb = minor, Reverb = rev, Wet = wet, Meters = new[] { meter }, Timpani = false,
+                     Chamber = k == JazzKind.BigBand ? Ens.FullOrchestra : Ens.ChamberOrchestra, Orchestral = Ens.FullOrchestra };
+            l.Add(J("Medium Swing", "A swinging small group: walking bass, ride cymbal, piano comping, a sax on the tune and improvised solos.", JazzKind.Swing, 132, 176, 0.25, "chamber", 0.2));
+            l.Add(J("Bebop", "Fast and fiery: alto sax and trumpet in unison, racing solos, crackling drums.", JazzKind.Bebop, 216, 268, 0.2, "chamber", 0.18));
+            l.Add(J("Jazz Ballad", "A late-night ballad: brushes, rich piano chords and a slow, singing tenor sax.", JazzKind.Ballad, 56, 70, 0.3, "chamber", 0.26));
+            l.Add(J("Bossa Nova", "Gentle Brazilian groove: nylon-soft guitar rhythm, cross-stick drums and a breathy melody.", JazzKind.Bossa, 124, 142, 0.35, "chamber", 0.22));
+            l.Add(J("Cool Jazz", "Relaxed West Coast cool: muted trumpet, vibraphone and a light, floating swing.", JazzKind.Cool, 112, 140, 0.3, "chamber", 0.22));
+            l.Add(J("Jazz Blues", "Twelve-bar jazz blues: bluesy heads, call-and-response riffs and swinging solos.", JazzKind.Blues, 112, 156, 0.25, "chamber", 0.2));
+            l.Add(J("Big Band Swing", "A full swing band: sax section soli, punching brass, a shout chorus and driving drums.", JazzKind.BigBand, 148, 196, 0.15, "hall", 0.2));
+            l.Add(J("Jazz Waltz", "Swinging in three: a lilting piano-trio waltz with flowing lines.", JazzKind.Waltz, 150, 186, 0.35, "chamber", 0.22, "3/4"));
+            l.Add(J("Gypsy Swing", "Hot club swing: pumping rhythm guitar, a dazzling lead guitar and violin.", JazzKind.Gypsy, 176, 224, 0.7, "chamber", 0.2));
             // loudness trims so styles sit at similar listening levels
-            double[] full = { 0.5, -0.5, 0, 4.5, 3.5, 0, 0.5, -0.5, -2.5, 2, 3.5, 3.5, 2.5, 3, 2.5, 0, 1.5, -1, 4, 2, 1.5, 4, 4, 0, 2.5, -2, -2, -2, 0, -2, 0, 0, -2, -2, 6 };
-            double[] chamber = { 0.5, -0.5, 0, 4.5, 3.5, 0, 0.5, -0.5, -2.5, 2, 3.5, 3.5, 2.5, 3, 7, 3, 2, -1, 5, 6, 4.5, 7, 4, 1.5, -1, -2, -2, -2, 0, -2, 0, 2.5, -2, -2, 8 };
+            double[] full = { 0.5, -0.5, 0, 4.5, 3.5, 0, 0.5, -0.5, -2.5, 2, 3.5, 3.5, 2.5, 3, 2.5, 0, 1.5, -1, 4, 2, 1.5, 4, 4, 0, 2.5, -2, -2, -2, 0, -2, 0, 0, -2, -2, 6,
+                8, 6.3, 8, 8.3, 7.7, 7, 2, 8.4, 7 };
+            double[] chamber = { 0.5, -0.5, 0, 4.5, 3.5, 0, 0.5, -0.5, -2.5, 2, 3.5, 3.5, 2.5, 3, 7, 3, 2, -1, 5, 6, 4.5, 7, 4, 1.5, -1, -2, -2, -2, 0, -2, 0, 2.5, -2, -2, 8,
+                8, 6.3, 11, 8.3, 7.7, 6.4, 2, 6.9, 6.4 };
             for (var i = 0; i < l.Count && i < full.Length; i++) { l[i].TrimFull = full[i]; l[i].TrimChamber = chamber[i]; }
             return l;
         }

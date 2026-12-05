@@ -127,6 +127,7 @@ namespace Orchestrion.LinuxApp
     {
         public int Style = -1, Volume = 80;
         public bool FullOrchestra = true;
+        public bool Continuous = true;
         public int Human = 100, Speed = 100, Reverb = 100, Energy = 1, KeyMode = 0, Length = 1;
         public Orchestrion.Music.PieceOptions ToOptions() => new Orchestrion.Music.PieceOptions
         {
@@ -147,6 +148,7 @@ namespace Orchestrion.LinuxApp
                     if (k == "style" && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var st)) s.Style = st;
                     if (k == "volume" && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var vo)) s.Volume = Math.Max(0, Math.Min(100, vo));
                     if (k == "fullOrchestra") s.FullOrchestra = v == "1";
+                    if (k == "continuous") s.Continuous = v == "1";
                     int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n);
                     if (k == "human") s.Human = Math.Max(0, Math.Min(200, n));
                     if (k == "speed") s.Speed = Math.Max(70, Math.Min(140, n));
@@ -165,7 +167,7 @@ namespace Orchestrion.LinuxApp
             try
             {
                 Directory.CreateDirectory(Dir);
-                File.WriteAllLines(FilePath, new[] { "style=" + Style, "volume=" + Volume, "fullOrchestra=" + (FullOrchestra ? "1" : "0"),
+                File.WriteAllLines(FilePath, new[] { "style=" + Style, "volume=" + Volume, "fullOrchestra=" + (FullOrchestra ? "1" : "0"), "continuous=" + (Continuous ? "1" : "0"),
                     "human=" + Human, "speed=" + Speed, "reverb=" + Reverb, "energy=" + Energy, "keyMode=" + KeyMode, "length=" + Length });
             }
             catch { }
@@ -241,7 +243,7 @@ scale highlight { background-color: #d6b26a; }
             var root = new Box(Orientation.Vertical, 10) { MarginStart = 24, MarginEnd = 24, MarginTop = 18, MarginBottom = 18 };
             win.Add(root);
             var title = new Label("Orchestrion") { Xalign = 0 }; title.StyleContext.AddClass("title");
-            var sub = new Label("Endless classical music, composed and performed live on your PC") { Xalign = 0 }; sub.StyleContext.AddClass("sub");
+            var sub = new Label("Endless classical and jazz, composed and performed live on your PC") { Xalign = 0 }; sub.StyleContext.AddClass("sub");
             root.PackStart(title, false, false, 0); root.PackStart(sub, false, false, 0);
 
             var card = new Box(Orientation.Vertical, 4); card.StyleContext.AddClass("card");
@@ -264,11 +266,13 @@ scale highlight { background-color: #d6b26a; }
             var listCaps = new Label("CHOOSE A STYLE") { Xalign = 0 }; listCaps.StyleContext.AddClass("caps");
             root.PackStart(listCaps, false, false, 4);
             var list = new ListBox { SelectionMode = SelectionMode.Single };
-            for (var i = -1; i < MusicEngine.StyleCount; i++)
+            for (var i = 0; i < Specials.Length + MusicEngine.StyleCount; i++)
             {
                 var rowBox = new Box(Orientation.Vertical, 1);
-                var n = new Label(i < 0 ? "Shuffle" : MusicEngine.StyleName(i)) { Xalign = 0 }; n.StyleContext.AddClass("name");
-                var b = new Label(i < 0 ? "A different style for every piece" : MusicEngine.StyleBlurb(i)) { Xalign = 0, Ellipsize = Pango.EllipsizeMode.End }; b.StyleContext.AddClass("muted"); b.StyleContext.AddClass("small");
+                var st = IndexToStyle(i);
+                var jazz = st == MusicEngine.ShuffleJazz || (st >= 0 && MusicEngine.StyleIsJazz(st));
+                var n = new Label(ItemName(i) + (jazz ? "   JAZZ" : "")) { Xalign = 0 }; n.StyleContext.AddClass("name");
+                var b = new Label(ItemBlurb(i)) { Xalign = 0, Ellipsize = Pango.EllipsizeMode.End }; b.StyleContext.AddClass("muted"); b.StyleContext.AddClass("small");
                 rowBox.PackStart(n, false, false, 0); rowBox.PackStart(b, false, false, 0);
                 list.Add(rowBox);
             }
@@ -310,22 +314,24 @@ scale highlight { background-color: #d6b26a; }
             root.PackStart(hint, false, false, 0);
 
             var full = new CheckButton("Full orchestra (solo styles become concertos)") { Active = settings.FullOrchestra };
+            var cont = new CheckButton("Never stop: each piece flows straight into the next") { Active = settings.Continuous };
             var auto = new CheckButton("Start when I log in (opens minimized)") { Active = Settings.Autostart };
-            root.PackStart(full, false, false, 0); root.PackStart(auto, false, false, 0);
+            root.PackStart(full, false, false, 0); root.PackStart(cont, false, false, 0); root.PackStart(auto, false, false, 0);
 
             MusicEngine? engine = null;
             PipePlayer? player = null;
             var ready = false;
 
-            list.SelectRow(list.GetRowAtIndex(Math.Max(0, Math.Min(MusicEngine.StyleCount, settings.Style + 1))));
+            list.SelectRow(list.GetRowAtIndex(StyleToIndex(settings.Style)));
             list.RowSelected += (s, e) =>
             {
                 if (e.Row == null) return;
-                settings.Style = e.Row.Index - 1; settings.Save();
+                settings.Style = IndexToStyle(e.Row.Index); settings.Save();
                 if (ready) engine?.SelectStyle(settings.Style);
             };
             volume.ValueChanged += (s, e) => { settings.Volume = (int)volume.Value; if (engine != null) engine.Volume = settings.Volume / 100f; settings.Save(); };
             full.Toggled += (s, e) => { settings.FullOrchestra = full.Active; settings.Save(); engine?.SetFullOrchestra(full.Active); };
+            cont.Toggled += (s, e) => { settings.Continuous = cont.Active; settings.Save(); if (engine != null) engine.Continuous = cont.Active; };
             auto.Toggled += (s, e) => Settings.Autostart = auto.Active;
             play.Clicked += (s, e) =>
             {
@@ -343,12 +349,12 @@ scale highlight { background-color: #d6b26a; }
                 {
                     styleLabel.Text = t.Substring(0, dash);
                     detailLabel.Text = t.Substring(dash + 5);
-                    statusLabel.Text = "Piece " + engine.PieceNumber + (settings.Style < 0 ? "  -  shuffling styles" : "") + (player != null && player.Backend != "" ? "  -  audio via " + player.Backend : "");
+                    statusLabel.Text = "Piece " + engine.PieceNumber + ModeText(settings) + (player != null && player.Backend != "" ? "  -  audio via " + player.Backend : "");
                     win.Title = "Orchestrion - " + styleLabel.Text;
                 }
                 else
                 {
-                    styleLabel.Text = settings.Style < 0 ? "Shuffle" : MusicEngine.StyleName(settings.Style);
+                    styleLabel.Text = ItemName(StyleToIndex(settings.Style));
                     detailLabel.Text = t;
                 }
             }
@@ -362,7 +368,7 @@ scale highlight { background-color: #d6b26a; }
                 Application.Invoke((o, e) =>
                 {
                     if (t.IsFaulted) { styleLabel.Text = "Could not load the orchestra"; detailLabel.Text = t.Exception?.GetBaseException().Message ?? ""; return; }
-                    engine = new MusicEngine(t.Result) { Volume = settings.Volume / 100f, ReverbAmount = settings.Reverb / 100f };
+                    engine = new MusicEngine(t.Result) { Volume = settings.Volume / 100f, ReverbAmount = settings.Reverb / 100f, Continuous = settings.Continuous };
                     engineRef = engine;
                     engine.SetOptions(settings.ToOptions());
                     engine.NowPlayingChanged += title2 => Application.Invoke((o2, e2) => ShowNow(title2));
@@ -387,14 +393,39 @@ scale highlight { background-color: #d6b26a; }
             return 0;
         }
 
+        // the style list: three shuffle modes, then every style
+        private static readonly (int code, string name, string blurb)[] Specials =
+        {
+            (MusicEngine.ShuffleClassical, "Classical Shuffle", "A different classical style for every piece"),
+            (MusicEngine.ShuffleJazz, "Jazz Auto Play", "Endless jazz: a different jazz style for every piece"),
+            (MusicEngine.ShuffleAll, "Shuffle Everything", "Classical and jazz, a new style every piece"),
+        };
+        private static int IndexToStyle(int i) => i < Specials.Length ? Specials[i].code : i - Specials.Length;
+        private static int StyleToIndex(int s)
+        {
+            for (var i = 0; i < Specials.Length; i++) if (Specials[i].code == s) return i;
+            return s >= 0 && s < MusicEngine.StyleCount ? s + Specials.Length : 0;
+        }
+        private static string ItemName(int i) => i < Specials.Length ? Specials[i].name : MusicEngine.StyleName(i - Specials.Length);
+        private static string ItemBlurb(int i) => i < Specials.Length ? Specials[i].blurb : MusicEngine.StyleBlurb(i - Specials.Length);
+        private static string ModeText(Settings settings)
+        {
+            var m = settings.Style == MusicEngine.ShuffleJazz ? "  -  jazz auto play" : settings.Style == MusicEngine.ShuffleAll ? "  -  shuffling everything" : settings.Style < 0 ? "  -  shuffling classical styles" : "";
+            return m + (settings.Continuous ? "  -  never stops" : "");
+        }
+
         // Headless check used during packaging: renders a few seconds to a raw file.
         private static int RenderTest(string[] args)
         {
             using var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Orchestrion.bank")!;
             var eng = new MusicEngine(BankLoader.Load(s));
-            eng.SelectStyle(0);
+            var style = args.Length > 1 && int.TryParse(args[args.Length - 1], out var st0) ? st0 : 0;
+            eng.Continuous = true;
+            eng.SelectStyle(style);
             var l = new float[2048]; var r = new float[2048];
             double peak = 0;
+            // wait (like a live player) until the first piece has been composed
+            for (var w = 0; w < 600 && eng.PieceNumber == 0; w++) { eng.Render(l, r, 256); System.Threading.Thread.Sleep(50); }
             for (var i = 0; i < 48000 * 20 / 2048; i++)
             {
                 eng.Render(l, r, 2048);

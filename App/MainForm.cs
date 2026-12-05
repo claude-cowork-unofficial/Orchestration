@@ -37,6 +37,23 @@ namespace Orchestrion.App
         private readonly TrackBar volume = new TrackBar();
         private readonly ListBox styles = new ListBox();
         private readonly CheckBox fullBox = new CheckBox();
+        private readonly CheckBox contBox = new CheckBox();
+
+        // the style list: three shuffle modes, then every style
+        private static readonly (int code, string name, string blurb)[] Specials =
+        {
+            (MusicEngine.ShuffleClassical, "Classical Shuffle", "A different classical style for every piece"),
+            (MusicEngine.ShuffleJazz, "Jazz Auto Play", "Endless jazz: a different jazz style for every piece"),
+            (MusicEngine.ShuffleAll, "Shuffle Everything", "Classical and jazz, a new style every piece"),
+        };
+        private static int IndexToStyle(int i) => i < Specials.Length ? Specials[i].code : i - Specials.Length;
+        private static int StyleToIndex(int s)
+        {
+            for (var i = 0; i < Specials.Length; i++) if (Specials[i].code == s) return i;
+            return s >= 0 && s < MusicEngine.StyleCount ? s + Specials.Length : 0;
+        }
+        private static string ItemName(int i) => i < Specials.Length ? Specials[i].name : MusicEngine.StyleName(i - Specials.Length);
+        private static string ItemBlurb(int i) => i < Specials.Length ? Specials[i].blurb : MusicEngine.StyleBlurb(i - Specials.Length);
         private readonly CheckBox startBox = new CheckBox();
         private readonly CheckBox trayBox = new CheckBox();
         private readonly NotifyIcon tray = new NotifyIcon();
@@ -57,7 +74,7 @@ namespace Orchestrion.App
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(P(600), P(882));
+            ClientSize = new Size(P(600), P(910));
             Icon = LoadIcon(32);
 
             titleFont = new Font("Georgia", 26f, FontStyle.Regular, GraphicsUnit.Point);
@@ -106,7 +123,7 @@ namespace Orchestrion.App
         private void BuildUi()
         {
             var title = new Label { Text = "Orchestrion", Font = titleFont, ForeColor = Gold, AutoSize = true, Location = new Point(P(26), P(16)), BackColor = Bg };
-            var sub = new Label { Text = "Endless classical music, composed and performed live on your PC", Font = subFont, ForeColor = Muted, AutoSize = true, Location = new Point(P(29), P(64)), BackColor = Bg };
+            var sub = new Label { Text = "Endless classical and jazz, composed and performed live on your PC", Font = subFont, ForeColor = Muted, AutoSize = true, Location = new Point(P(29), P(64)), BackColor = Bg };
             Controls.Add(title); Controls.Add(sub);
 
             var card = new RoundPanel { Location = new Point(P(24), P(100)), Size = new Size(P(552), P(118)), BackColor = Bg, Fill = Card, Radius = P(12) };
@@ -146,13 +163,12 @@ namespace Orchestrion.App
             styles.Location = new Point(P(24), P(312));
             styles.Size = new Size(P(552), P(46 * 6 + 20));
             styles.IntegralHeight = false;
-            styles.Items.Add("Shuffle");
-            for (var i = 0; i < MusicEngine.StyleCount; i++) styles.Items.Add(MusicEngine.StyleName(i));
+            for (var i = 0; i < Specials.Length + MusicEngine.StyleCount; i++) styles.Items.Add(ItemName(i));
             styles.DrawItem += DrawStyleItem;
-            styles.SelectedIndex = Math.Max(0, Math.Min(styles.Items.Count - 1, settings.Style + 1));
+            styles.SelectedIndex = StyleToIndex(settings.Style);
             styles.SelectedIndexChanged += (s, e) =>
             {
-                settings.Style = styles.SelectedIndex - 1;
+                settings.Style = IndexToStyle(styles.SelectedIndex);
                 settings.Save();
                 engine?.SelectStyle(settings.Style);
                 SyncTrayStyles();
@@ -199,6 +215,11 @@ namespace Orchestrion.App
             StyleCheck(fullBox, "Full orchestra (solo styles become concertos)", y);
             fullBox.Checked = settings.FullOrchestra;
             fullBox.CheckedChanged += (s, e) => { settings.FullOrchestra = fullBox.Checked; settings.Save(); engine?.SetFullOrchestra(fullBox.Checked); };
+            StyleCheck(contBox, "Never stop: each piece flows straight into the next", y + P(28));
+            contBox.Checked = settings.Continuous;
+            contBox.CheckedChanged += (s, e) => { settings.Continuous = contBox.Checked; settings.Save(); if (engine != null) engine.Continuous = contBox.Checked; };
+            Controls.Add(contBox);
+            y += P(28);
             StyleCheck(startBox, "Start with Windows (opens quietly in the tray)", y + P(28));
             startBox.Checked = Settings.StartWithWindows;
             startBox.CheckedChanged += (s, e) => Settings.StartWithWindows = startBox.Checked;
@@ -207,7 +228,7 @@ namespace Orchestrion.App
             trayBox.CheckedChanged += (s, e) => { settings.CloseToTray = trayBox.Checked; settings.Save(); };
             Controls.Add(fullBox); Controls.Add(startBox); Controls.Add(trayBox);
 
-            var about = new LinkLabel { Text = "Credits", Font = itemSubFont, AutoSize = true, LinkColor = Muted, ActiveLinkColor = Gold, VisitedLinkColor = Muted, Location = new Point(P(526), P(852)), BackColor = Bg, LinkBehavior = LinkBehavior.HoverUnderline };
+            var about = new LinkLabel { Text = "Credits", Font = itemSubFont, AutoSize = true, LinkColor = Muted, ActiveLinkColor = Gold, VisitedLinkColor = Muted, Location = new Point(P(526), P(880)), BackColor = Bg, LinkBehavior = LinkBehavior.HoverUnderline };
             about.LinkClicked += (s, e) => ShowCredits();
             Controls.Add(about);
         }
@@ -262,10 +283,16 @@ namespace Orchestrion.App
             {
                 using (var bar = new SolidBrush(Gold)) g.FillRectangle(bar, e.Bounds.X, e.Bounds.Y + P(8), P(3), e.Bounds.Height - P(16));
             }
-            var name = e.Index == 0 ? "Shuffle" : MusicEngine.StyleName(e.Index - 1);
-            var blurb = e.Index == 0 ? "A different style for every piece" : MusicEngine.StyleBlurb(e.Index - 1);
+            var name = ItemName(e.Index);
+            var blurb = ItemBlurb(e.Index);
             var x = e.Bounds.X + P(16);
             TextRenderer.DrawText(g, name, itemFont, new Point(x, e.Bounds.Y + P(5)), selected ? Gold : Text1, TextFormatFlags.NoPadding);
+            var st = IndexToStyle(e.Index);
+            if (st == MusicEngine.ShuffleJazz || (st >= 0 && MusicEngine.StyleIsJazz(st)))
+            {
+                var w = TextRenderer.MeasureText(g, name, itemFont, Size.Empty, TextFormatFlags.NoPadding).Width;
+                TextRenderer.DrawText(g, "JAZZ", capsFont, new Point(x + w + P(10), e.Bounds.Y + P(8)), Gold, TextFormatFlags.NoPadding);
+            }
             TextRenderer.DrawText(g, blurb, itemSubFont, new Rectangle(x, e.Bounds.Y + P(25), e.Bounds.Width - P(28), P(18)), Muted, TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
         }
 
@@ -280,10 +307,10 @@ namespace Orchestrion.App
             trayMenu.Items.Add(trayPlay);
             trayMenu.Items.Add("Next piece", null, (s, e) => engine?.NextPiece());
             trayStyles = new ToolStripMenuItem("Style");
-            for (var i = -1; i < MusicEngine.StyleCount; i++)
+            for (var i = 0; i < Specials.Length + MusicEngine.StyleCount; i++)
             {
                 var idx = i;
-                var item = new ToolStripMenuItem(i < 0 ? "Shuffle" : MusicEngine.StyleName(i), null, (s, e) => { styles.SelectedIndex = idx + 1; });
+                var item = new ToolStripMenuItem(ItemName(i), null, (s, e) => { styles.SelectedIndex = idx; });
                 trayStyles.DropDownItems.Add(item);
             }
             trayMenu.Items.Add(trayStyles);
@@ -330,7 +357,7 @@ namespace Orchestrion.App
 
         private void StartAudio(SoundFont sf)
         {
-            engine = new MusicEngine(sf) { Volume = settings.Volume / 100f, ReverbAmount = settings.Reverb / 100f };
+            engine = new MusicEngine(sf) { Volume = settings.Volume / 100f, ReverbAmount = settings.Reverb / 100f, Continuous = settings.Continuous };
             engine.SetOptions(settings.ToOptions());
             engine.NowPlayingChanged += title =>
             {
@@ -352,16 +379,22 @@ namespace Orchestrion.App
             {
                 styleLabel.Text = title.Substring(0, dash);
                 detailLabel.Text = title.Substring(dash + 5);
-                statusLabel.Text = "Piece " + engine.PieceNumber + (settings.Style < 0 ? "  -  shuffling styles" : "");
+                statusLabel.Text = "Piece " + engine.PieceNumber + ModeText();
                 var t = "Orchestrion - " + title.Substring(0, dash);
                 tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
             }
             else
             {
-                styleLabel.Text = settings.Style < 0 ? "Shuffle" : MusicEngine.StyleName(settings.Style);
+                styleLabel.Text = ItemName(StyleToIndex(settings.Style));
                 detailLabel.Text = title;
                 statusLabel.Text = "";
             }
+        }
+
+        private string ModeText()
+        {
+            var m = settings.Style == MusicEngine.ShuffleJazz ? "  -  jazz auto play" : settings.Style == MusicEngine.ShuffleAll ? "  -  shuffling everything" : settings.Style < 0 ? "  -  shuffling classical styles" : "";
+            return m + (settings.Continuous ? "  -  never stops" : "");
         }
 
         private void ApplyOptions()

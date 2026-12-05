@@ -255,6 +255,80 @@ static class P
             }
             return 0;
         }
+        if (mode == "cont")
+        {
+            // cont <bank> <styleOrShuffle> <seconds> <out.wav> <continuous>: real engine, pieces back to back
+            var sf = LoadBank(args[1]);
+            var style = int.Parse(args[2]); var secs = double.Parse(args[3]);
+            var eng = new MusicEngine(sf);
+            eng.Continuous = bool.Parse(args[5]);
+            if (args.Length > 6) eng.SetOptions(new PieceOptions { LengthScale = double.Parse(args[6]) });
+            eng.SelectStyle(style);
+            eng.NowPlayingChanged += t => Console.WriteLine($"  now: {t}");
+            var total = (int)(secs * 48000);
+            var L = new float[total]; var R = new float[total];
+            var chunk = 2048; var bl = new float[chunk]; var br = new float[chunk];
+            var sw = Stopwatch.StartNew();
+            var quiet = 0; var maxQuiet = 0; var started = false;
+            for (var pos = 0; pos < total; pos += chunk)
+            {
+                var n = Math.Min(chunk, total - pos);
+                eng.Render(bl, br, n);
+                // the engine composes on a worker thread; give it real time to finish like a live player would
+                if (!started) System.Threading.Thread.Sleep(2);
+                Array.Copy(bl, 0, L, pos, n); Array.Copy(br, 0, R, pos, n);
+                double e = 0; for (var i = 0; i < n; i++) e += bl[i] * bl[i];
+                var db = 10 * Math.Log10(e / n + 1e-12);
+                if (db > -60) started = true;
+                if (started) { if (db < -60) { quiet += n; maxQuiet = Math.Max(maxQuiet, quiet); } else quiet = 0; }
+            }
+            Console.WriteLine($"rendered {secs}s at {secs / sw.Elapsed.TotalSeconds:0.0}x realtime; longest silence after start {maxQuiet / 48000.0:0.00}s; pieces {eng.PieceNumber}");
+            WriteWav(args[4], L, R, total, 48000);
+            return 0;
+        }
+        if (mode == "dump")
+        {
+            // dump <style> <full> <seed> <fromBeat> <toBeat>
+            var style = int.Parse(args[1]); var full = bool.Parse(args[2]); var seed = int.Parse(args[3]);
+            double from = double.Parse(args[4]), to = double.Parse(args[5]);
+            var sc = Composer.Compose(StyleDef.All[style], seed, full);
+            Console.WriteLine(sc.Title + $"  total beats {sc.TotalBeats}");
+            string N(int p) => Pc.SharpNames[Pc.Mod12(p)] + (p / 12 - 1);
+            foreach (var part in sc.Parts.Where(p => p.Notes.Count > 0))
+            {
+                var ns = part.Notes.Where(n => n.Start >= from && n.Start < to).OrderBy(n => n.Start).ThenBy(n => n.Pitch).ToList();
+                Console.WriteLine($"-- {part.Inst}{part.Tag} ({ns.Count})");
+                Console.WriteLine(string.Join(" ", ns.GroupBy(n => n.Start).Select(g => $"{g.Key:0.##}:{string.Join("/", g.Select(n => N(n.Pitch)))}" + (g.First().Dur != 0.5 ? $"({g.First().Dur:0.##})" : ""))));
+            }
+            return 0;
+        }
+        if (mode == "stems")
+        {
+            // stems <bank> <style> <full> <seed>: loudness of each channel on its own
+            var sf = LoadBank(args[1]);
+            var style = int.Parse(args[2]); var full = bool.Parse(args[3]); var seed = int.Parse(args[4]);
+            var perf = MusicEngine.Build(style, full, seed);
+            Console.WriteLine(perf.Title);
+            var chans = perf.Events.Select(e => (int)e.Channel).Distinct().OrderBy(x => x).ToList();
+            foreach (var ch in chans)
+            {
+                var synth = new Synthesizer(sf, new SynthesizerSettings(48000) { EnableReverbAndChorus = false, MaximumPolyphony = 256 });
+                var evs = perf.Events.Where(e => e.Channel == ch).ToList();
+                var prog = evs.FirstOrDefault(e => e.Command == 0xC0).Data1;
+                var total = (int)(Math.Min(perf.Length, 120) * 48000);
+                var blk = 480; var l = new float[blk]; var r = new float[blk]; var sl = new float[blk]; var sr2 = new float[blk];
+                int ei = 0; double e2 = 0; float pk = 0; int notes = evs.Count(e => e.Command == 0x90);
+                for (var pos = 0; pos < total; pos += blk)
+                {
+                    var tEnd = (pos + blk) / 48000.0;
+                    while (ei < evs.Count && evs[ei].Time < tEnd) { var e = evs[ei++]; synth.ProcessMidiMessage(e.Channel, e.Command, e.Data1, e.Data2); }
+                    synth.Render(l, r, sl, sr2, 0, blk);
+                    for (var i = 0; i < blk; i++) { e2 += l[i] * l[i] + r[i] * r[i]; pk = Math.Max(pk, Math.Abs(l[i])); }
+                }
+                Console.WriteLine($"ch {ch,2} prog {prog,3} notes {notes,5}  rms {10 * Math.Log10(e2 / (2.0 * total) + 1e-12),6:0.0} dB  peak {20 * Math.Log10(pk + 1e-12),6:0.0}");
+            }
+            return 0;
+        }
         if (mode == "opts")
         {
             var err = 0;

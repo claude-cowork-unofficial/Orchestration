@@ -9,7 +9,8 @@ namespace Orchestrion.Music
         Piano, Harpsichord, Celesta, Glockenspiel, MusicBox, Bells, Organ, Guitar,
         SoloViolin, SoloViola, SoloCello, Harp, Timpani, Choir, Oohs,
         Trumpet, Trombone, Tuba, Horn, Oboe, EnglishHorn, Bassoon, Clarinet, Piccolo, Flute,
-        Violins1, Violins2, Violas, Celli, Basses
+        Violins1, Violins2, Violas, Celli, Basses,
+        AltoSax, TenorSax, BariSax, MutedTrumpet, Vibes, JazzGuitar, UpBass, Drums, Brushes
     }
 
     public enum Tech { Normal, Legato, Pizz }
@@ -31,6 +32,7 @@ namespace Orchestrion.Music
         public double PizzGain = 4.0; // extra trim for pizzicato (dB)
         public InstKind Kind;
         public bool Monophonic;
+        public bool DrumKit;        // plays on the percussion channel
 
         public static readonly Dictionary<Inst, InstInfo> All = Build();
 
@@ -73,6 +75,16 @@ namespace Orchestrion.Music
             { var v = S(Inst.Violas, "Violas", 30, 48, 86, 53, 76, 78); v.Gain = 1.0; Add(v); }
             Add(S(Inst.Celli, "Celli", 40, 36, 79, 43, 72, 92));
             Add(S(Inst.Basses, "Basses", 50, 24, 62, 28, 52, 104));
+            // jazz
+            Add(I(Inst.AltoSax, "Alto Sax", 0, 65, 49, 81, 58, 77, 54, 0.30, -1.5, InstKind.Sustained, true));
+            Add(I(Inst.TenorSax, "Tenor Sax", 0, 66, 44, 76, 51, 72, 70, 0.30, -1.0, InstKind.Sustained, true));
+            Add(I(Inst.BariSax, "Baritone Sax", 0, 67, 36, 69, 41, 60, 76, 0.28, 2.0, InstKind.Sustained, true));
+            Add(I(Inst.MutedTrumpet, "Muted Trumpet", 0, 59, 54, 82, 62, 77, 56, 0.32, 1.5, InstKind.Sustained, true));
+            Add(I(Inst.Vibes, "Vibraphone", 0, 11, 53, 89, 60, 84, 46, 0.32, 0.0, InstKind.Percussion, false));
+            Add(I(Inst.JazzGuitar, "Jazz Guitar", 0, 26, 40, 84, 55, 79, 40, 0.26, -0.5, InstKind.Plucked, false));
+            Add(I(Inst.UpBass, "Double Bass", 0, 32, 28, 60, 31, 52, 70, 0.20, -6.0, InstKind.Plucked, true));
+            { var k = I(Inst.Drums, "Drums", 0, 32, 27, 87, 27, 87, 64, 0.22, 0.0, InstKind.Percussion, false); k.DrumKit = true; Add(k); }
+            { var k = I(Inst.Brushes, "Brushes", 0, 40, 27, 87, 27, 87, 64, 0.24, 6.0, InstKind.Percussion, false); k.DrumKit = true; Add(k); }
             return d;
         }
     }
@@ -90,6 +102,9 @@ namespace Orchestrion.Music
         public bool Arpeggiate; // roll a chord (keyboard/harp)
         public bool Melody;    // melodic voice (gets a little lead in time and level)
         public Tech Tech = Tech.Normal;
+        public int Vel;        // exact velocity (jazz rhythm section); 0 = from dynamics
+        public bool Scoop;     // horn bends up into the note
+        public bool Fall;      // horn falls off the end of the note
         public NoteEv Clone() => (NoteEv)MemberwiseClone();
     }
 
@@ -142,6 +157,9 @@ namespace Orchestrion.Music
         public bool Lilt;                   // Viennese waltz: second beat slightly early
         public bool Grace;                  // romantic grace notes in the melody
         public double Humanize = 1.0;       // amount of human timing, dynamics and tuning variation
+        public double SwingRatio;           // 0 = straight; 0.5..0.7 = swung eighths (long-short)
+        public bool Jazz;                   // steady time, no phrase breaths, laid-back soloists
+        public int Style = -1;              // index of the style (set by the engine)
 
         public Part GetPart(Inst inst)
         {

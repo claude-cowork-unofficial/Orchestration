@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using MeltySynth;
 using Orchestrion.Music;
@@ -6,48 +8,61 @@ using Orchestrion.Music;
 namespace Orchestrion.Audio
 {
     /// <summary>
-    /// Endless generative music: composes pieces in the background, performs them on the sampled orchestra,
-    /// adds the concert-hall reverb and a transparent peak limiter.
+    /// Endless generative music: composes pieces in the background, performs them on the sampled instruments,
+    /// adds the room reverb and a transparent peak limiter. Two "decks" (synthesizer + reverb each) let one
+    /// piece ring out while the next one begins, for crossfades and for continuous play.
     /// </summary>
     public sealed class MusicEngine
     {
         public const int SampleRate = 48000;
         private const int Sub = 64;
 
-        private readonly Synthesizer synth;
-        private readonly ConvolutionReverb reverb = new ConvolutionReverb();
+        /// <summary>Style choice: a style index, or one of these shuffle modes.</summary>
+        public const int ShuffleClassical = -1, ShuffleJazz = -2, ShuffleAll = -3;
+
+        private sealed class Deck
+        {
+            public Synthesizer Synth = null!;
+            public readonly ConvolutionReverb Reverb = new ConvolutionReverb();
+            public Performance? Perf;
+            public int EvIndex;
+            public double Time;
+            public float Gain = 1f, WetGain = 0.66f, Fade = 1f;
+            public bool FadingOut;
+            public bool Released;               // the next piece has already been started after this one
+            public int Idle;                    // samples since the deck went quiet
+            public readonly float[] DryL = new float[ConvolutionReverb.Block], DryR = new float[ConvolutionReverb.Block];
+            public int DryPos;
+            public float[] L = new float[0], R = new float[0], SL = new float[0], SR = new float[0], WL = new float[0], WR = new float[0];
+            public bool Busy => Perf != null || Idle < SampleRate * 6;
+        }
+
+        private readonly Deck[] decks = new Deck[2];
         private readonly object gate = new object();
         private readonly Random seeds = new Random();
 
-        private Performance? current;
-        private int evIndex;
-        private double time;
         private Task<Performance>? pending;
-        private int pendingStyle = -2;
+        private int pendingStyle = -9;
         private bool pendingFull;
+        private Deck? current;               // the deck playing the newest piece
 
         // control
-        private int selectedStyle = -1;      // -1 = shuffle
+        private int selectedStyle = ShuffleClassical;
         private bool fullOrchestra = true;
+        private bool continuous;
         private PieceOptions options = new PieceOptions();
         public float ReverbAmount = 1f;   // 0 .. 2, applied live
         private float volume = 0.8f;
         private bool switchRequested;
         private int playingStyle = -1;
+        private int lastTonic = -1; private bool lastMinor;
 
         // output processing
-        private float fade = 1f;
-        private bool fadingOut;
-        private float wetGain = 0.66f;
-        private readonly float[] dryL = new float[ConvolutionReverb.Block], dryR = new float[ConvolutionReverb.Block];
-        private int dryPos;
         private float limGain = 1f;
         private readonly float[] laL = new float[96], laR = new float[96], laNeed = new float[96];
         private int laPos;
-        private float[] bufL = new float[0], bufR = new float[0], sendL = new float[0], sendR = new float[0], wetL = new float[0], wetR = new float[0];
         private bool waitingForPiece;
         public float MasterGain = 3.4f;
-        private float pieceGain = 1f;
 
         public event Action<string>? NowPlayingChanged;
         public string NowPlaying { get; private set; } = "";
@@ -56,21 +71,20 @@ namespace Orchestrion.Audio
 
         public MusicEngine(SoundFont soundFont)
         {
-            var settings = new SynthesizerSettings(SampleRate)
+            for (var i = 0; i < decks.Length; i++)
             {
-                BlockSize = Sub,
-                MaximumPolyphony = 400,
-                EnableReverbAndChorus = false,
-            };
-            synth = new Synthesizer(soundFont, settings);
-            reverb.Load("hall", SampleRate);
+                var settings = new SynthesizerSettings(SampleRate) { BlockSize = Sub, MaximumPolyphony = 400, EnableReverbAndChorus = false };
+                decks[i] = new Deck { Synth = new Synthesizer(soundFont, settings), Idle = int.MaxValue / 2 };
+                decks[i].Reverb.Load("hall", SampleRate);
+            }
         }
 
         public static int StyleCount => StyleDef.All.Count;
         public static string StyleName(int i) => StyleDef.All[i].Name;
         public static string StyleBlurb(int i) => StyleDef.All[i].Blurb;
+        public static bool StyleIsJazz(int i) => StyleDef.All[i].IsJazz;
 
-        /// <summary>Selects a style (-1 for shuffle). The current piece fades out and a new one begins.</summary>
+        /// <summary>Selects a style, or a shuffle mode. The current piece fades out and a new one begins.</summary>
         public void SelectStyle(int style)
         {
             lock (gate)
@@ -102,15 +116,22 @@ namespace Orchestrion.Audio
             }
         }
 
+        /// <summary>Continuous play: each new piece begins while the last chord of the previous one is still sounding, in a related key.</summary>
+        public bool Continuous { get { lock (gate) return continuous; } set { lock (gate) continuous = value; } }
+
         public float Volume { get { return volume; } set { volume = Math.Max(0f, Math.Min(1f, value)); } }
         public int SelectedStyle { get { lock (gate) return selectedStyle; } }
         public bool FullOrchestra { get { lock (gate) return fullOrchestra; } }
 
         private int ChooseStyle()
         {
-            if (selectedStyle >= 0) return selectedStyle;
+            if (selectedStyle >= 0 && selectedStyle < StyleCount) return selectedStyle;
+            var pool = Enumerable.Range(0, StyleCount).Where(i =>
+                selectedStyle == ShuffleAll || (selectedStyle == ShuffleJazz ? StyleDef.All[i].IsJazz : !StyleDef.All[i].IsJazz)).ToList();
+            if (pool.Count == 0) pool = Enumerable.Range(0, StyleCount).ToList();
             int s;
-            do { s = seeds.Next(StyleCount); } while (StyleCount > 1 && s == playingStyle);
+            var guard = 0;
+            do { s = pool[seeds.Next(pool.Count)]; } while (pool.Count > 1 && s == playingStyle && guard++ < 20);
             return s;
         }
 
@@ -120,6 +141,7 @@ namespace Orchestrion.Audio
             pendingFull = full;
             var seed = seeds.Next();
             var opt = options.Clone();
+            if (continuous && lastTonic >= 0) { opt.KeyHint = lastTonic; opt.KeyHintMinor = lastMinor; }
             pending = Task.Run(() => Build(style, full, seed, opt));
         }
 
@@ -144,6 +166,7 @@ namespace Orchestrion.Audio
                     var sc = Composer.Compose(st, seed + attempt * 7919, full, opt);
                     var perf = Performer.Render(sc, seed + attempt * 7919);
                     perf.GainDb = full || st.Chamber == st.Orchestral ? st.TrimFull : st.TrimChamber;
+                    perf.Style = style;
                     if (perf.NoteCount > 0) return perf;
                 }
                 catch (Exception ex) { last = ex; }
@@ -153,69 +176,86 @@ namespace Orchestrion.Audio
 
         public void Render(float[] outL, float[] outR, int count)
         {
-            if (bufL.Length < count)
+            foreach (var d in decks)
             {
-                bufL = new float[count]; bufR = new float[count]; sendL = new float[count]; sendR = new float[count];
-                wetL = new float[count]; wetR = new float[count];
+                if (d.L.Length < count)
+                {
+                    d.L = new float[count]; d.R = new float[count]; d.SL = new float[count]; d.SR = new float[count]; d.WL = new float[count]; d.WR = new float[count];
+                }
             }
             var pos = 0;
             while (pos < count)
             {
                 var n = Math.Min(Sub, count - pos);
-                lock (gate)
+                lock (gate) Control();
+                foreach (var d in decks)
                 {
-                    if (switchRequested && !fadingOut && current != null) fadingOut = true;
-                    if (switchRequested && current == null) switchRequested = false;
-                    if (current == null) TryStartPiece();
-                }
-                if (current != null)
-                {
-                    var tEnd = time + (double)n / SampleRate;
-                    var evs = current.Events;
-                    while (evIndex < evs.Count && evs[evIndex].Time < tEnd)
+                    if (d.Perf != null)
                     {
-                        var e = evs[evIndex++];
-                        synth.ProcessMidiMessage(e.Channel, e.Command, e.Data1, e.Data2);
+                        var tEnd = d.Time + (double)n / SampleRate;
+                        var evs = d.Perf.Events;
+                        while (d.EvIndex < evs.Count && evs[d.EvIndex].Time < tEnd)
+                        {
+                            var e = evs[d.EvIndex++];
+                            d.Synth.ProcessMidiMessage(e.Channel, e.Command, e.Data1, e.Data2);
+                        }
+                        d.Time = tEnd;
+                        if (d.Time >= d.Perf.Length) lock (gate) { if (d == current) current = null; d.Perf = null; d.Idle = 0; }
                     }
-                    time = tEnd;
-                    if (time >= current.Length) { lock (gate) EndPiece(false); }
+                    if (d.Perf != null || d.Idle < SampleRate * 6)
+                    {
+                        d.Synth.Render(d.L, d.R, d.SL, d.SR, pos, n);
+                        if (d.Perf == null) d.Idle += n;
+                    }
+                    else
+                    {
+                        Array.Clear(d.L, pos, n); Array.Clear(d.R, pos, n); Array.Clear(d.SL, pos, n); Array.Clear(d.SR, pos, n);
+                    }
                 }
-                synth.Render(bufL, bufR, sendL, sendR, pos, n);
                 pos += n;
             }
-            // never let a non-finite sample poison the reverb or the limiter
-            for (var i = 0; i < count; i++)
+            // reverb per deck (a quiet deck skips it)
+            foreach (var d in decks)
             {
-                if (float.IsNaN(bufL[i]) || float.IsInfinity(bufL[i])) bufL[i] = 0f;
-                if (float.IsNaN(bufR[i]) || float.IsInfinity(bufR[i])) bufR[i] = 0f;
-                if (float.IsNaN(sendL[i]) || float.IsInfinity(sendL[i])) sendL[i] = 0f;
-                if (float.IsNaN(sendR[i]) || float.IsInfinity(sendR[i])) sendR[i] = 0f;
+                for (var i = 0; i < count; i++)
+                {
+                    if (float.IsNaN(d.L[i]) || float.IsInfinity(d.L[i])) d.L[i] = 0f;
+                    if (float.IsNaN(d.R[i]) || float.IsInfinity(d.R[i])) d.R[i] = 0f;
+                    if (float.IsNaN(d.SL[i]) || float.IsInfinity(d.SL[i])) d.SL[i] = 0f;
+                    if (float.IsNaN(d.SR[i]) || float.IsInfinity(d.SR[i])) d.SR[i] = 0f;
+                }
+                if (d.Busy) d.Reverb.Process(d.SL, d.SR, d.WL, d.WR, 0, count);
+                else { Array.Clear(d.WL, 0, count); Array.Clear(d.WR, 0, count); }
             }
-            reverb.Process(sendL, sendR, wetL, wetR, 0, count);
-            var vol = volume * volume * MasterGain * pieceGain;
+            var vol = volume * volume * MasterGain;
             const float thr = 0.89f;
             var rel = 1f - (float)Math.Exp(-1.0 / (0.18 * SampleRate));
             var att = 1f - (float)Math.Exp(-1.0 / (0.0006 * SampleRate));
             var fadeStep = 1f / (1.4f * SampleRate);
             for (var i = 0; i < count; i++)
             {
-                // align the dry signal with the reverb latency
-                var dl = dryL[dryPos]; var dr = dryR[dryPos];
-                dryL[dryPos] = bufL[i]; dryR[dryPos] = bufR[i];
-                dryPos = (dryPos + 1) % dryL.Length;
-                var wg = wetGain * ReverbAmount;
-                var l = (dl + wetL[i] * wg) * vol * fade;
-                var r = (dr + wetR[i] * wg) * vol * fade;
-                if (fadingOut)
+                float l = 0f, r = 0f;
+                foreach (var d in decks)
                 {
-                    fade -= fadeStep;
-                    if (fade <= 0f)
+                    // align the dry signal with the reverb latency
+                    var dl = d.DryL[d.DryPos]; var dr = d.DryR[d.DryPos];
+                    d.DryL[d.DryPos] = d.L[i]; d.DryR[d.DryPos] = d.R[i];
+                    d.DryPos = (d.DryPos + 1) % d.DryL.Length;
+                    var wg = d.WetGain * ReverbAmount;
+                    var g = d.Gain * d.Fade;
+                    l += (dl + d.WL[i] * wg) * g;
+                    r += (dr + d.WR[i] * wg) * g;
+                    if (d.FadingOut)
                     {
-                        fade = 0f;
-                        lock (gate) { EndPiece(true); }
+                        d.Fade -= fadeStep;
+                        if (d.Fade <= 0f)
+                        {
+                            d.Fade = 0f;
+                            lock (gate) { StopDeck(d); }
+                        }
                     }
                 }
-                else if (fade < 1f) fade = Math.Min(1f, fade + fadeStep * 4);
+                l *= vol; r *= vol;
                 // remove sub-sonic rumble below the double basses' range
                 l = Hp(l, ref hpL1, ref hpL2, ref hpLy1, ref hpLy2);
                 r = Hp(r, ref hpR1, ref hpR2, ref hpRy1, ref hpRy2);
@@ -251,52 +291,74 @@ namespace Orchestrion.Audio
             return y;
         }
 
-        private void EndPiece(bool forced)
-        {
-            current = null;
-            fadingOut = false;
-            if (forced)
-            {
-                synth.NoteOffAll(true);
-                synth.Reset();
-                reverb.Clear();
-                Array.Clear(dryL, 0, dryL.Length); Array.Clear(dryR, 0, dryR.Length);
-                switchRequested = false;
-                fade = 1f;
-            }
-            if (pending == null) StartPreparing(ChooseStyle(), fullOrchestra);
-        }
-
-        private void TryStartPiece()
+        /// <summary>Decides, once per block, when the next piece starts.</summary>
+        private void Control()
         {
             if (pending == null) StartPreparing(ChooseStyle(), fullOrchestra);
-            if (pending == null || !pending.IsCompleted)
-            {
-                if (!waitingForPiece) { waitingForPiece = true; SetNowPlaying("Composing..."); }
-                return;
-            }
-            waitingForPiece = false;
-            Performance perf;
-            if (pending.IsFaulted || pending.IsCanceled)
+            var ready = pending != null && pending.IsCompleted;
+            if (pending != null && ready && (pending.IsFaulted || pending.IsCanceled))
             {
                 LastError = pending.Exception?.GetBaseException();
                 pending = null;
-                // try a different style next time
-                playingStyle = pendingStyle;
+                playingStyle = pendingStyle;   // try a different style next time
                 StartPreparing(ChooseStyle(), fullOrchestra);
                 return;
             }
-            perf = pending.Result;
-            playingStyle = pendingStyle;
+            if (current == null)
+            {
+                if (ready) StartNext();
+                else if (!waitingForPiece) { waitingForPiece = true; SetNowPlaying("Composing..."); }
+                return;
+            }
+            if (switchRequested)
+            {
+                // crossfade into the new piece as soon as it is ready
+                if (ready) { current.FadingOut = true; current.Released = true; StartNext(); switchRequested = false; }
+                return;
+            }
+            if (continuous && !current.Released && current.Perf != null && ready)
+            {
+                // begin the next piece while this one's last chord is still ringing
+                var p = current.Perf;
+                var hold = Math.Max(0.6, Math.Min(2.5, (p.Length - 5.0 - p.MusicEnd) * 0.55));
+                if (current.Time >= p.MusicEnd + hold) { current.Released = true; StartNext(); }
+            }
+        }
+
+        private void StopDeck(Deck d)
+        {
+            d.Perf = null;
+            d.FadingOut = false;
+            d.Synth.NoteOffAll(true);
+            d.Synth.Reset();
+            d.Reverb.Clear();
+            Array.Clear(d.DryL, 0, d.DryL.Length); Array.Clear(d.DryR, 0, d.DryR.Length);
+            d.Idle = int.MaxValue / 2;
+            d.Fade = 1f;
+            if (d == current) current = null;
+        }
+
+        private void StartNext()
+        {
+            if (pending == null || !pending.IsCompleted) return;
+            var perf = pending.Result;
             pending = null;
-            synth.Reset();
-            if (reverb.Preset != perf.Reverb) { reverb.Load(perf.Reverb, SampleRate); }
-            wetGain = (float)(perf.ReverbWet * 2.2);
-            pieceGain = (float)Math.Pow(10, perf.GainDb / 20.0);
-            synth.NoteVariation = (float)perf.Humanize;
-            current = perf;
-            evIndex = 0;
-            time = 0;
+            waitingForPiece = false;
+            playingStyle = pendingStyle;
+            // use the quiet deck; if both are sounding, cut the older one
+            var deck = decks.FirstOrDefault(d => d != current && !d.Busy) ?? decks.FirstOrDefault(d => d != current) ?? decks[0];
+            if (deck.Perf != null || deck.Busy) StopDeck(deck);
+            deck.Synth.Reset();
+            deck.Reverb.Clear();
+            if (deck.Reverb.Preset != perf.Reverb) deck.Reverb.Load(perf.Reverb, SampleRate);
+            deck.WetGain = (float)(perf.ReverbWet * 2.2);
+            deck.Gain = (float)Math.Pow(10, perf.GainDb / 20.0);
+            deck.Synth.NoteVariation = (float)perf.Humanize;
+            deck.Fade = 1f; deck.FadingOut = false; deck.Released = false; deck.Idle = 0;
+            deck.EvIndex = 0; deck.Time = 0;
+            deck.Perf = perf;
+            current = deck;
+            lastTonic = perf.KeyTonic; lastMinor = perf.KeyMinor;
             PieceNumber++;
             SetNowPlaying(perf.Title);
             // compose the following piece while this one plays

@@ -11,6 +11,7 @@ namespace Orchestrion.App
         public int Style = -1;              // -1 = shuffle
         public int Volume = 80;             // 0..100
         public bool FullOrchestra = true;
+        public bool Continuous = true;      // each piece flows into the next
         public bool CloseToTray = true;
         public bool TrayHintShown;
         public int Human = 100, Speed = 100, Reverb = 100, Energy = 1, KeyMode = 0, Length = 1;
@@ -37,6 +38,8 @@ namespace Orchestrion.App
                 if (d.TryGetValue("style", out var v) && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var st)) s.Style = st;
                 if (d.TryGetValue("volume", out v) && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var vol)) s.Volume = Math.Max(0, Math.Min(100, vol));
                 if (d.TryGetValue("fullOrchestra", out v)) s.FullOrchestra = v == "1";
+                if (d.TryGetValue("continuous", out v)) s.Continuous = v == "1";
+                if (s.Style < -3) s.Style = -1;
                 if (d.TryGetValue("closeToTray", out v)) s.CloseToTray = v == "1";
                 if (d.TryGetValue("trayHintShown", out v)) s.TrayHintShown = v == "1";
                 int I(string k, int def, int lo, int hi) => d.TryGetValue(k, out var x) && int.TryParse(x, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? Math.Max(lo, Math.Min(hi, n)) : def;
@@ -55,6 +58,7 @@ namespace Orchestrion.App
                     "style=" + Style.ToString(CultureInfo.InvariantCulture),
                     "volume=" + Volume.ToString(CultureInfo.InvariantCulture),
                     "fullOrchestra=" + (FullOrchestra ? "1" : "0"),
+                    "continuous=" + (Continuous ? "1" : "0"),
                     "closeToTray=" + (CloseToTray ? "1" : "0"),
                     "trayHintShown=" + (TrayHintShown ? "1" : "0"),
                     "human=" + Human, "speed=" + Speed, "reverb=" + Reverb, "energy=" + Energy, "keyMode=" + KeyMode, "length=" + Length,

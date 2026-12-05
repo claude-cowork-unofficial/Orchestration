@@ -42,6 +42,8 @@ namespace Orchestrion.Music
         public int Mode;                  // 0 any, 1 major only, 2 minor only
         public double LengthScale = 1.0;  // 0.6 short, 1 normal, 1.6 long
         public double Humanize = 1.0;     // 0 machine-exact .. 2 very loose
+        public int KeyHint = -1;          // continuous play: the previous piece's tonic, so the next one starts in a related key
+        public bool KeyHintMinor;
         public PieceOptions Clone() => (PieceOptions)MemberwiseClone();
     }
 
@@ -52,6 +54,27 @@ namespace Orchestrion.Music
         private static readonly int[] MajorKeysPiano = { 1, 8, 3, 6, 0, 5, 10, 2, 7, 4 };
         private static readonly int[] MinorKeysPiano = { 1, 6, 8, 3, 0, 5, 7, 9, 4, 11 };
         private static readonly int[] KeysGuitar = { 4, 9, 2, 7, 11 };
+
+        /// <summary>Chooses a key; in continuous play, one closely related to the previous piece's key so the join sounds like a modulation.</summary>
+        public static int PickTonic(Rng rng, int[] keys, bool minor, PieceOptions opt)
+        {
+            if (opt.KeyHint < 0) return rng.Pick(keys);
+            var h = opt.KeyHint;
+            // tonics that are close to the previous key: same, dominant, subdominant, relative, a step either way
+            var near = new List<(int t, double w)>();
+            foreach (var t in keys)
+            {
+                var d = Pc.Mod12(t - h);
+                double w = 0.05;
+                if (d == 0) w = 0.6;
+                else if (d == 7 || d == 5) w = 1.0;
+                else if (minor != opt.KeyHintMinor && ((minor && d == 9) || (!minor && d == 3))) w = 1.2;
+                else if (d == 2 || d == 10) w = 0.45;
+                else if (d == 3 || d == 4 || d == 8 || d == 9) w = 0.3;
+                near.Add((t, w));
+            }
+            return rng.Weighted(near);
+        }
 
         public static Meter MakeMeter(string s)
         {
@@ -67,6 +90,7 @@ namespace Orchestrion.Music
         public static Score Compose(StyleDef st, int seed, bool fullOrchestra, PieceOptions? opt = null)
         {
             opt ??= new PieceOptions();
+            if (st.IsJazz) return JazzComposer.Compose(st, seed, fullOrchestra, opt);
             var rng = new Rng(seed);
             var meterName = rng.Pick(st.Meters);
             var m = MakeMeter(meterName);
@@ -78,9 +102,9 @@ namespace Orchestrion.Music
             var concerto = fullOrchestra && st.Feature.HasValue && st.Chamber != st.Orchestral;
             var featureActive = st.Feature.HasValue && (fullOrchestra || st.Chamber == st.Orchestral);
             int tonic;
-            if (ens == Ens.SoloGuitar || st.Feature == Inst.Guitar) tonic = rng.Pick(KeysGuitar);
-            else if (ens == Ens.SoloPiano) tonic = rng.Pick(minor ? MinorKeysPiano : MajorKeysPiano);
-            else tonic = rng.Pick(minor ? MinorKeysOrch : MajorKeysOrch);
+            if (ens == Ens.SoloGuitar || st.Feature == Inst.Guitar) tonic = PickTonic(rng, KeysGuitar, minor, opt);
+            else if (ens == Ens.SoloPiano) tonic = PickTonic(rng, minor ? MinorKeysPiano : MajorKeysPiano, minor, opt);
+            else tonic = PickTonic(rng, minor ? MinorKeysOrch : MajorKeysOrch, minor, opt);
             var home = new Key(tonic, minor);
 
             var sc = new Score
