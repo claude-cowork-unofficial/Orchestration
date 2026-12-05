@@ -226,6 +226,8 @@ scale highlight { background-color: #d6b26a; }
         private static int Main(string[] args)
         {
             var minimized = args.Contains("--minimized");
+            if (args.Contains("--radio"))
+                return Radio.Run();
             if (args.Contains("--render-test"))
                 return RenderTest(args);
             Application.Init();
@@ -433,6 +435,104 @@ scale highlight { background-color: #d6b26a; }
             }
             Console.WriteLine("now playing: " + eng.NowPlaying + "  peak " + peak.ToString("0.000"));
             return peak > 0.01 ? 0 : 1;
+        }
+    }
+
+    /// <summary>
+    /// Radio mode: no window. Composes and plays forever, in real time, and streams the music to an
+    /// Icecast server (an AzuraCast DJ account) through ffmpeg. Settings: ~/.config/orchestrion/radio.txt
+    /// </summary>
+    internal static class Radio
+    {
+        private static string Log(string m) { var line = DateTime.Now.ToString("s") + "  " + m; Console.WriteLine(line); return line; }
+
+        public static int Run()
+        {
+            var cfgPath = Path.Combine(Settings.Dir, "radio.txt");
+            var cfg = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["host"] = "127.0.0.1", ["port"] = "8005", ["mount"] = "/", ["user"] = "orchestrion", ["password"] = "",
+                ["style"] = "jazz", ["bitrate"] = "192", ["continuous"] = "1", ["full"] = "1",
+            };
+            try
+            {
+                foreach (var line in File.ReadAllLines(cfgPath))
+                {
+                    var i = line.IndexOf('='); if (i <= 0 || line.TrimStart().StartsWith("#")) continue;
+                    cfg[line.Substring(0, i).Trim()] = line.Substring(i + 1).Trim();
+                }
+            }
+            catch (Exception ex) { Log("Could not read " + cfgPath + ": " + ex.Message); return 1; }
+            if (cfg["password"] == "") { Log("No DJ password in " + cfgPath); return 1; }
+
+            int style;
+            switch (cfg["style"].ToLowerInvariant())
+            {
+                case "classical": style = MusicEngine.ShuffleClassical; break;
+                case "everything": case "all": style = MusicEngine.ShuffleAll; break;
+                case "jazz": style = MusicEngine.ShuffleJazz; break;
+                default:
+                    style = int.TryParse(cfg["style"], out var n) ? n : MusicEngine.ShuffleJazz;
+                    if (style >= MusicEngine.StyleCount) style = MusicEngine.ShuffleJazz;
+                    break;
+            }
+
+            Log("Loading the instruments...");
+            MusicEngine engine;
+            using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Orchestrion.bank")!)
+                engine = new MusicEngine(BankLoader.Load(s));
+            var settings = Settings.Load();
+            engine.SetOptions(settings.ToOptions());
+            engine.Volume = 0.8f;
+            engine.Continuous = cfg["continuous"] != "0";
+            if (cfg["full"] == "0") engine.SetFullOrchestra(false);
+            engine.NowPlayingChanged += t => Log("Now playing: " + t);
+            engine.SelectStyle(style);
+
+            var mount = cfg["mount"].StartsWith("/") ? cfg["mount"] : "/" + cfg["mount"];
+            var url = "icecast://" + Uri.EscapeDataString(cfg["user"]) + ":" + Uri.EscapeDataString(cfg["password"]) + "@" + cfg["host"] + ":" + cfg["port"] + mount;
+            var safeUrl = "icecast://" + cfg["user"] + ":****@" + cfg["host"] + ":" + cfg["port"] + mount;
+
+            const int rate = MusicEngine.SampleRate, block = 2400; // 50 ms
+            var l = new float[block]; var r = new float[block]; var pcm = new byte[block * 4];
+            while (true)
+            {
+                Process? ff = null;
+                try
+                {
+                    var psi = new ProcessStartInfo("ffmpeg",
+                        $"-hide_banner -loglevel error -f s16le -ar {rate} -ac 2 -i - -c:a libmp3lame -b:a {cfg["bitrate"]}k -ar 44100 -content_type audio/mpeg -ice_name \"Orchestrion Radio\" -f mp3 {url}")
+                    { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardError = true };
+                    ff = Process.Start(psi)!;
+                    var errTask = ff.StandardError.ReadToEndAsync();
+                    var output = ff.StandardInput.BaseStream;
+                    Log("Streaming to " + safeUrl);
+                    var clock = Stopwatch.StartNew();
+                    long sent = 0;
+                    while (!ff.HasExited)
+                    {
+                        engine.Render(l, r, block);
+                        for (var i = 0; i < block; i++)
+                        {
+                            var a = (short)Math.Round(Math.Max(-1f, Math.Min(1f, l[i])) * 32767);
+                            var b = (short)Math.Round(Math.Max(-1f, Math.Min(1f, r[i])) * 32767);
+                            pcm[i * 4] = (byte)a; pcm[i * 4 + 1] = (byte)(a >> 8);
+                            pcm[i * 4 + 2] = (byte)b; pcm[i * 4 + 3] = (byte)(b >> 8);
+                        }
+                        output.Write(pcm, 0, pcm.Length);
+                        sent += block;
+                        // keep to real time, at most half a second ahead
+                        var ahead = sent / (double)rate - clock.Elapsed.TotalSeconds;
+                        if (ahead > 0.5) Thread.Sleep((int)((ahead - 0.4) * 1000));
+                        if (ahead < -2) { clock.Restart(); sent = 0; } // fell behind: do not try to catch up in a burst
+                    }
+                    Log("ffmpeg stopped: " + errTask.Result.Trim());
+                }
+                catch (Exception ex) { Log("Stream error: " + ex.Message); }
+                finally { try { if (ff != null && !ff.HasExited) ff.Kill(); } catch { } }
+                Log("Reconnecting in 10 seconds...");
+                Thread.Sleep(10000);
+            }
         }
     }
 }

@@ -306,7 +306,7 @@ namespace Orchestrion.Audio
             }
             if (current == null)
             {
-                if (ready) StartNext();
+                if (ready) { StartNext(); switchRequested = false; }
                 else if (!waitingForPiece) { waitingForPiece = true; SetNowPlaying("Composing..."); }
                 return;
             }
